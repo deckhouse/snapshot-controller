@@ -1,0 +1,10 @@
+date: "2026-11-26"
+
+summary: "A security release: the `snapshot-controller` image and the hooks are rebuilt with dependency versions that take GO-2026-5932 and, for `go.opentelemetry.io/otel/trace`, CVE-2026-128085 out of scans."
+
+highlights:
+  - "`golang.org/x/crypto` is raised to v0.58.1-0.20261009181718-2f1f834330b2 in the `snapshot-controller` image and in the hooks (GO-2026-5932), and OpenTelemetry to v1.47.0 in the `snapshot-controller` image (CVE-2026-128085 for `go.opentelemetry.io/otel/trace`)."
+
+security:
+  - "The `snapshot-controller` image is built with `go.opentelemetry.io/otel`, `go.opentelemetry.io/otel/metric` and `go.opentelemetry.io/otel/trace` v1.47.0 instead of v1.45.0, which takes CVE-2026-128085 for `go.opentelemetry.io/otel/trace` out of scans, with `golang.org/x/crypto` v0.58.1-0.20261009181718-2f1f834330b2 instead of v0.58.0 (GO-2026-5932) and with `go.yaml.in/yaml/v3` v3.0.5. `go.opentelemetry.io/otel/sdk` stays at v1.45.0, so scanners still report CVE-2026-128085 for it."
+  - "The `golang.org/x/crypto` dependency of the hooks is raised from v0.58.0 to v0.58.1-0.20261009181718-2f1f834330b2, which takes GO-2026-5932 out of scans of the module's hooks image. The finding was not reachable: the advisory covers the `x/crypto/openpgp` package, which is not compiled into the hooks."
