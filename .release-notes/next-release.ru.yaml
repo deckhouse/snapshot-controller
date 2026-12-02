@@ -19,3 +19,6 @@ highlights: []
 #     to: "1.1"
 #     changelog_url: "https://..."
 #     notes: "..."
+
+fixes:
+  - "PrometheusRule с алертом об устаревании модуля создаётся, только если в кластере есть API `monitoring.coreos.com/v1` PrometheusRule. При выключенном operator-prometheus модуль создавал его без CRD, и выкат модуля падал."

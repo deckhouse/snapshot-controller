@@ -19,3 +19,6 @@ highlights: []
 #     to: "1.1"
 #     changelog_url: "https://..."
 #     notes: "..."
+
+fixes:
+  - "The deprecation alert PrometheusRule is rendered only when the `monitoring.coreos.com/v1` PrometheusRule API exists. With operator-prometheus disabled, the module rendered it without the CRD, and the module release failed."

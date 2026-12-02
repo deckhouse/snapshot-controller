@@ -5,6 +5,8 @@
   nothing else — to nudge the operator to disable it. It lives in d8-monitoring (always present),
   not d8-snapshot-controller (that namespace is guarded and absent once storage-foundation is on).
 */ -}}
+{{- if include "helm_lib_api_version_exists" (list . "monitoring.coreos.com/v1/PrometheusRule") }}
+---
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -36,3 +38,4 @@ spec:
 
               While `storage-foundation` is enabled, `snapshot-controller` already deploys nothing
               (all its resources are suppressed) and only fires this alert.
+{{- end }}
