@@ -3,7 +3,7 @@ module github.com/deckhouse/snapshot-controller/images/webhooks
 go 1.27.4
 
 require (
-	github.com/deckhouse/sds-common-lib v0.26.0
+	github.com/deckhouse/sds-common-lib v0.27.0
 	github.com/kubernetes-csi/external-snapshotter/client/v6 v6.3.0
 	github.com/sirupsen/logrus v1.10.2
 	github.com/slok/kubewebhook/v2 v2.7.0
