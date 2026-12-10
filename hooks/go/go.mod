@@ -1,6 +1,6 @@
 module github.com/deckhouse/snapshot-controller/hooks/go
 
-go 1.27.4
+go 1.27.5
 
 require github.com/deckhouse/module-sdk v0.14.1
 
