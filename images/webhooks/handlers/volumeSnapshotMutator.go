@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 
 	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v6/apis/volumesnapshot/v1"
 	"github.com/slok/kubewebhook/v2/pkg/model"
@@ -34,7 +33,7 @@ import (
 
 	d8commonapi "github.com/deckhouse/sds-common-lib/api/v1alpha1"
 	"github.com/deckhouse/sds-common-lib/kubeclient"
-	"github.com/deckhouse/sds-common-lib/slogh"
+	"github.com/deckhouse/sds-common-lib/logger"
 )
 
 const (
@@ -43,7 +42,10 @@ const (
 )
 
 func VolumeSnapshotMutate(ctx context.Context, _ *model.AdmissionReview, obj metav1.Object) (*kwhmutating.MutatorResult, error) {
-	log := slog.New(&slogh.Handler{})
+	log, err := logger.NewLogger(logger.InfoLevel)
+	if err != nil {
+		return &kwhmutating.MutatorResult{}, err
+	}
 
 	log.Debug("VolumeSnapshotMutate called")
 	snapshot, ok := obj.(*snapshotv1.VolumeSnapshot)
