@@ -24,7 +24,11 @@ rules:
   resourceNames:
   - snapshot-controller
   resources:
+  {{- if (.Values.global).moduleV2Enabled }}
+  - modules
+  {{- else }}
   - moduleconfigs
+  {{- end }}
   verbs:
   - create
   - update
@@ -63,7 +67,11 @@ rules:
   resourceNames:
   - snapshot-controller
   resources:
+  {{- if (.Values.global).moduleV2Enabled }}
+  - modules
+  {{- else }}
   - moduleconfigs
+  {{- end }}
   verbs:
   - create
   - update
