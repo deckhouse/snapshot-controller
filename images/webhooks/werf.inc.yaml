@@ -74,3 +74,67 @@ import:
 imageSpec:
   config:
     entrypoint: ["/{{ $.ImageName }}"]
+
+---
+image: {{ .ModuleNamePrefix }}{{ .ImageName }}-fuzz
+from: registry.flant.com/deckhouse/ssdlc/ci-images/fuzz-go:v28
+final: false
+
+import:
+  - from: {{ .ModuleNamePrefix }}{{ .ImageName }}-src-artifact
+    add: /src/images/{{ $.ImageName }}
+    to: /src
+    before: install
+
+git:
+  - add: /Taskfile.fuzz.yml
+    to: /src/Taskfile.yml
+    stageDependencies:
+      setup:
+        - "*"
+
+mount:
+  - from: tmp_dir
+    to: /run/go-private-auth
+
+secrets:
+- id: GOPROXY
+  value: {{ .GOPROXY }}
+{{ include "secret for private go modules" . }}
+
+shell:
+  install:
+    - |
+      set -eu
+      cd /src
+      GO_PRIVATE_TOKEN="$(cat /run/secrets/GO_PRIVATE_TOKEN)"
+      export GOPROXY="$(cat /run/secrets/GOPROXY)"
+      export GOTOOLCHAIN=auto
+      export GOPRIVATE="github.com/*"
+      export GIT_TERMINAL_PROMPT=0
+      if [ -n "${GO_PRIVATE_TOKEN}" ]; then
+        ( umask 077; printf 'machine github.com login gitlab-ci-token password %s\n' "${GO_PRIVATE_TOKEN}" > /run/go-private-auth/netrc )
+        export NETRC=/run/go-private-auth/netrc
+        export GOAUTH=netrc
+        export GIT_CONFIG_GLOBAL=/dev/null
+        export GIT_CONFIG_COUNT=1
+        export GIT_CONFIG_KEY_0="url.https://gitlab-ci-token:${GO_PRIVATE_TOKEN}@github.com/.insteadOf"
+        export GIT_CONFIG_VALUE_0="https://github.com/"
+      fi
+      go mod download
+      unset NETRC GOAUTH GIT_CONFIG_GLOBAL GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+  setup:
+    - cd /src && CGO_ENABLED=0 GOTOOLCHAIN=auto task fuzz:list
+    - chmod -R a+rwX /src /fuzz/gomod
+
+imageSpec:
+  config:
+    workingDir: /src
+    labels:
+      io.deckhouse.fuzz.engine: go
+    env:
+      FUZZ_WORKDIR: /src
+      GOMODCACHE: /fuzz/gomod
+      CGO_ENABLED: "0"
+      GOTOOLCHAIN: auto
+      FUZZ_PACKAGES: ./...
