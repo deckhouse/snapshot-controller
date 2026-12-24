@@ -42,8 +42,10 @@ const (
 )
 
 type resourceLookup struct {
-	getPVC          func(ctx context.Context, key types.NamespacedName) (*corev1.PersistentVolumeClaim, error)
-	getStorageClass func(ctx context.Context, key types.NamespacedName) (*storagev1.StorageClass, error)
+	getPVC           func(ctx context.Context, key types.NamespacedName) (*corev1.PersistentVolumeClaim, error)
+	getStorageClass  func(ctx context.Context, key types.NamespacedName) (*storagev1.StorageClass, error)
+	getPV            func(ctx context.Context, name string) (*corev1.PersistentVolume, error)
+	getSnapshotClass func(ctx context.Context, name string) (*snapshotv1.VolumeSnapshotClass, error)
 }
 
 func VolumeSnapshotMutate(ctx context.Context, ar *model.AdmissionReview, obj metav1.Object) (*kwhmutating.MutatorResult, error) {
@@ -88,6 +90,20 @@ func VolumeSnapshotMutate(ctx context.Context, ar *model.AdmissionReview, obj me
 				return nil, err
 			}
 			return sc, nil
+		},
+		getPV: func(ctx context.Context, name string) (*corev1.PersistentVolume, error) {
+			pv := &corev1.PersistentVolume{}
+			if err := client.Get(ctx, types.NamespacedName{Name: name}, pv); err != nil {
+				return nil, err
+			}
+			return pv, nil
+		},
+		getSnapshotClass: func(ctx context.Context, name string) (*snapshotv1.VolumeSnapshotClass, error) {
+			class := &snapshotv1.VolumeSnapshotClass{}
+			if err := client.Get(ctx, types.NamespacedName{Name: name}, class); err != nil {
+				return nil, err
+			}
+			return class, nil
 		},
 	}
 
@@ -145,12 +161,18 @@ func newVolumeSnapshotMutator(lookup resourceLookup) (func(ctx context.Context, 
 
 		if managedBy, ok := sc.Labels[storageClassManagedbyLabelName]; ok {
 			log.Info("VolumeSnapshotMutate: StorageClass is managed by module", "storageClass", sc.Name, "managedBy", managedBy)
-			if volumeSnapshotClassName, ok := sc.Annotations[storageClassVolumeSnapshotAnnotationName]; ok {
-				if snapshot.Spec.VolumeSnapshotClassName != nil && *snapshot.Spec.VolumeSnapshotClassName != volumeSnapshotClassName {
-					log.Error("VolumeSnapshotMutate: if VolumeSnapshotClassName is set, it must match the StorageClass annotation", "snapshotVolumeSnapshotClassName", *snapshot.Spec.VolumeSnapshotClassName, "storageClassAnnotation", volumeSnapshotClassName)
-					return &kwhmutating.MutatorResult{}, fmt.Errorf("VolumeSnapshotMutate: if VolumeSnapshotClassName is set, it must match the StorageClass annotation, snapshotVolumeSnapshotClassName %s, storageClassAnnotation %s", *snapshot.Spec.VolumeSnapshotClassName, volumeSnapshotClassName)
-				}
+			volumeSnapshotClassName, annotated := sc.Annotations[storageClassVolumeSnapshotAnnotationName]
 
+			// The annotation is a default. A requested class has to belong to the driver of the volume.
+			if requested := snapshot.Spec.VolumeSnapshotClassName; requested != nil {
+				if err := checkSnapshotClassDriver(ctx, lookup, *requested, pvc, sc); err != nil {
+					log.Error("VolumeSnapshotMutate: the requested VolumeSnapshotClass is refused", "snapshot", snapshot.Name, "namespace", namespace, "error", err)
+					return &kwhmutating.MutatorResult{}, err
+				}
+				return &kwhmutating.MutatorResult{}, nil
+			}
+
+			if annotated {
 				log.Info("VolumeSnapshotMutate: StorageClass has volume snapshot class name annotation, set it in VolumeSnapshot", "name", volumeSnapshotClassName)
 				snapshot.Spec.VolumeSnapshotClassName = &volumeSnapshotClassName
 				return &kwhmutating.MutatorResult{
@@ -173,4 +195,39 @@ func newVolumeSnapshotMutator(lookup resourceLookup) (func(ctx context.Context, 
 		}
 		return &kwhmutating.MutatorResult{}, nil
 	}, nil
+}
+
+// sourceDriver returns the CSI driver of the volume, or "" for a volume without one. The volume may be imported
+// or older than the current provisioner of the StorageClass, so the provisioner counts only until the PVC is bound.
+func sourceDriver(ctx context.Context, lookup resourceLookup, pvc *corev1.PersistentVolumeClaim, sc *storagev1.StorageClass) (string, error) {
+	if pvc.Spec.VolumeName == "" {
+		return sc.Provisioner, nil
+	}
+	pv, err := lookup.getPV(ctx, pvc.Spec.VolumeName)
+	if err != nil {
+		return "", fmt.Errorf("get PersistentVolume %s of PVC %s/%s: %w", pvc.Spec.VolumeName, pvc.Namespace, pvc.Name, err)
+	}
+	if pv.Spec.CSI == nil {
+		return "", nil
+	}
+	return pv.Spec.CSI.Driver, nil
+}
+
+func checkSnapshotClassDriver(ctx context.Context, lookup resourceLookup, name string, pvc *corev1.PersistentVolumeClaim, sc *storagev1.StorageClass) error {
+	class, err := lookup.getSnapshotClass(ctx, name)
+	if err != nil {
+		return fmt.Errorf("get the requested VolumeSnapshotClass %q: %w", name, err)
+	}
+	driver, err := sourceDriver(ctx, lookup, pvc, sc)
+	if err != nil {
+		return err
+	}
+	if driver == "" {
+		return fmt.Errorf("PVC %s/%s has no CSI volume, so a snapshot of it cannot be taken", pvc.Namespace, pvc.Name)
+	}
+	if class.Driver != driver {
+		return fmt.Errorf("VolumeSnapshotClass %s belongs to the CSI driver %s, but PVC %s/%s is served by the CSI driver %s: use a VolumeSnapshotClass of that driver",
+			name, class.Driver, pvc.Namespace, pvc.Name, driver)
+	}
+	return nil
 }

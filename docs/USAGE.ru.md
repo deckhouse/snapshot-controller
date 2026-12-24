@@ -24,6 +24,8 @@ spec:
     persistentVolumeClaimName: my-first-volume
 ```
 
+Если `volumeSnapshotClassName` не указан, класс берётся из аннотации `storage.deckhouse.io/volumesnapshotclass` у StorageClass, к которому относится PVC. Можно указать другой класс того же CSI-драйвера, например с `deletionPolicy: Retain`. Остальные параметры скопируйте из исходного класса: в них могут быть указаны пул и Secret, которые нужны драйверу для этого тома. Если StorageClass управляется модулем Deckhouse, класс другого драйвера будет отклонён.
+
 Спустя небольшой промежуток времени проверьте, что снимок готов:
 
 ```bash

@@ -24,6 +24,8 @@ spec:
     persistentVolumeClaimName: my-first-volume
 ```
 
+If `volumeSnapshotClassName` is not set, the class is taken from the `storage.deckhouse.io/volumesnapshotclass` annotation of the PVC's StorageClass. You can specify another class of the same CSI driver, for example one with `deletionPolicy: Retain`. Copy the other parameters from the original class: they may contain the pool and the Secret that the driver needs for this volume. If the StorageClass is managed by a Deckhouse module, a class of another driver is refused.
+
 After a short wait, check that the snapshot is ready:
 
 ```bash

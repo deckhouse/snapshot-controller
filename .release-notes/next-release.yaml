@@ -22,3 +22,4 @@ highlights: []
 
 fixes:
   - "The deprecation alert PrometheusRule is rendered only when the `monitoring.coreos.com/v1` PrometheusRule API exists. With operator-prometheus disabled, the module rendered it without the CRD, and the module release failed."
+  - "A VolumeSnapshot of a volume whose StorageClass is managed by a Deckhouse module can name any VolumeSnapshotClass of the same CSI driver, for example one with `deletionPolicy: Retain`. The webhook refused every class except the one in the `storage.deckhouse.io/volumesnapshotclass` annotation of the StorageClass. A class of another driver is still refused, and the message names both drivers."

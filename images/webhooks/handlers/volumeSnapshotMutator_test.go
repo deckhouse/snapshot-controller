@@ -24,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v6/apis/volumesnapshot/v1"
@@ -144,63 +145,6 @@ func TestNewVolumeSnapshotMutator(t *testing.T) {
 			},
 			wantMutated:       true,
 			wantSnapshotClass: "vsc-managed",
-		},
-		{
-			name: "managed StorageClass accepts matching snapshot class",
-			obj: &snapshotv1.VolumeSnapshot{
-				ObjectMeta: metav1.ObjectMeta{Name: "snap-1", Namespace: "default"},
-				Spec: snapshotv1.VolumeSnapshotSpec{
-					VolumeSnapshotClassName: strPtr("vsc-managed"),
-					Source: snapshotv1.VolumeSnapshotSource{
-						PersistentVolumeClaimName: strPtr("pvc-1"),
-					},
-				},
-			},
-			pvc: &corev1.PersistentVolumeClaim{
-				ObjectMeta: metav1.ObjectMeta{Name: "pvc-1", Namespace: "default"},
-				Spec:       corev1.PersistentVolumeClaimSpec{StorageClassName: strPtr("sc-managed")},
-			},
-			sc: &storagev1.StorageClass{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "sc-managed",
-					Labels: map[string]string{
-						storageClassManagedbyLabelName: "sds-replicated-volume",
-					},
-					Annotations: map[string]string{
-						storageClassVolumeSnapshotAnnotationName: "vsc-managed",
-					},
-				},
-			},
-			wantMutated:       true,
-			wantSnapshotClass: "vsc-managed",
-		},
-		{
-			name: "managed StorageClass rejects mismatched snapshot class",
-			obj: &snapshotv1.VolumeSnapshot{
-				ObjectMeta: metav1.ObjectMeta{Name: "snap-1", Namespace: "default"},
-				Spec: snapshotv1.VolumeSnapshotSpec{
-					VolumeSnapshotClassName: strPtr("vsc-other"),
-					Source: snapshotv1.VolumeSnapshotSource{
-						PersistentVolumeClaimName: strPtr("pvc-1"),
-					},
-				},
-			},
-			pvc: &corev1.PersistentVolumeClaim{
-				ObjectMeta: metav1.ObjectMeta{Name: "pvc-1", Namespace: "default"},
-				Spec:       corev1.PersistentVolumeClaimSpec{StorageClassName: strPtr("sc-managed")},
-			},
-			sc: &storagev1.StorageClass{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "sc-managed",
-					Labels: map[string]string{
-						storageClassManagedbyLabelName: "sds-replicated-volume",
-					},
-					Annotations: map[string]string{
-						storageClassVolumeSnapshotAnnotationName: "vsc-managed",
-					},
-				},
-			},
-			wantErr: true,
 		},
 		{
 			name: "managed StorageClass without annotation returns error",
@@ -412,5 +356,102 @@ func TestGetMutatingWebhookHandlerHTTP(t *testing.T) {
 	}
 	if !json.Valid(rec.Body.Bytes()) {
 		t.Fatalf("expected valid JSON response, got: %s", rec.Body.String())
+	}
+}
+
+func TestExplicitSnapshotClassOfManagedStorageClass(t *testing.T) {
+	const (
+		driver  = "replicated.csi.storage.deckhouse.io"
+		foreign = "other.csi.example.com"
+	)
+	annotation := map[string]string{storageClassVolumeSnapshotAnnotationName: "vsc-default"}
+	csi := func(name string) *corev1.PersistentVolume {
+		return &corev1.PersistentVolume{Spec: corev1.PersistentVolumeSpec{PersistentVolumeSource: corev1.PersistentVolumeSource{
+			CSI: &corev1.CSIPersistentVolumeSource{Driver: name},
+		}}}
+	}
+
+	tests := []struct {
+		name        string
+		annotations map[string]string
+		requested   string
+		classDriver string
+		pv          *corev1.PersistentVolume
+		pvErr       error
+		wantErr     []string
+	}{
+		{name: "another class of the same driver", annotations: annotation, requested: "vsc-retain", classDriver: driver},
+		{name: "the same without the annotation", requested: "vsc-retain", classDriver: driver},
+		{name: "the annotated class", annotations: annotation, requested: "vsc-default", classDriver: driver},
+		{name: "the class of a bound volume", annotations: annotation, requested: "vsc-retain", classDriver: driver, pv: csi(driver)},
+		{name: "the class of the volume, not of the provisioner", annotations: annotation, requested: "vsc-retain", classDriver: foreign, pv: csi(foreign)},
+		{name: "a class of another driver", annotations: annotation, requested: "vsc-retain", classDriver: foreign, wantErr: []string{driver, foreign}},
+		{name: "the same for a bound volume", annotations: annotation, requested: "vsc-retain", classDriver: driver, pv: csi(foreign), wantErr: []string{driver, foreign}},
+		{name: "the same without the annotation, refused", requested: "vsc-retain", classDriver: foreign, wantErr: []string{driver, foreign}},
+		{name: "the annotated class of another driver", annotations: annotation, requested: "vsc-default", classDriver: foreign, wantErr: []string{driver, foreign}},
+		{name: "a missing class", annotations: annotation, requested: "vsc-retain", wantErr: []string{"vsc-retain", "not found"}},
+		{name: "an empty name", annotations: annotation, wantErr: []string{"not found"}},
+		{name: "an unreadable volume", annotations: annotation, requested: "vsc-retain", classDriver: driver, pvErr: errors.New("forbidden"), wantErr: []string{"forbidden"}},
+		{name: "a volume without CSI", annotations: annotation, requested: "vsc-retain", classDriver: driver, pv: &corev1.PersistentVolume{}, wantErr: []string{"no CSI volume"}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			lookup := resourceLookup{
+				getPVC: func(_ context.Context, _ types.NamespacedName) (*corev1.PersistentVolumeClaim, error) {
+					pvc := &corev1.PersistentVolumeClaim{Spec: corev1.PersistentVolumeClaimSpec{StorageClassName: strPtr("sc")}}
+					if tc.pv != nil || tc.pvErr != nil {
+						pvc.Spec.VolumeName = "pv"
+					}
+					return pvc, nil
+				},
+				getStorageClass: func(_ context.Context, _ types.NamespacedName) (*storagev1.StorageClass, error) {
+					return &storagev1.StorageClass{
+						ObjectMeta: metav1.ObjectMeta{
+							Name:        "sc",
+							Labels:      map[string]string{storageClassManagedbyLabelName: "sds-replicated-volume"},
+							Annotations: tc.annotations,
+						},
+						Provisioner: driver,
+					}, nil
+				},
+				getPV: func(_ context.Context, _ string) (*corev1.PersistentVolume, error) {
+					return tc.pv, tc.pvErr
+				},
+				getSnapshotClass: func(_ context.Context, name string) (*snapshotv1.VolumeSnapshotClass, error) {
+					if name != tc.requested {
+						t.Fatalf("unexpected VolumeSnapshotClass requested: %s", name)
+					}
+					if tc.classDriver == "" {
+						return nil, errors.New("not found")
+					}
+					return &snapshotv1.VolumeSnapshotClass{Driver: tc.classDriver}, nil
+				},
+			}
+			mutator, err := newVolumeSnapshotMutator(lookup)
+			if err != nil {
+				t.Fatalf("newVolumeSnapshotMutator failed: %v", err)
+			}
+
+			snapshot := &snapshotv1.VolumeSnapshot{
+				ObjectMeta: metav1.ObjectMeta{Name: "snap", Namespace: "default"},
+				Spec: snapshotv1.VolumeSnapshotSpec{
+					VolumeSnapshotClassName: strPtr(tc.requested),
+					Source:                  snapshotv1.VolumeSnapshotSource{PersistentVolumeClaimName: strPtr("pvc")},
+				},
+			}
+			_, err = mutator(context.Background(), nil, snapshot)
+			if len(tc.wantErr) == 0 && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			for _, want := range tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("expected an error containing %q, got: %v", want, err)
+				}
+			}
+			if got := *snapshot.Spec.VolumeSnapshotClassName; got != tc.requested {
+				t.Fatalf("the requested class was replaced with %s", got)
+			}
+		})
 	}
 }

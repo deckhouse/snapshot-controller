@@ -33,12 +33,23 @@ import (
 	types "k8s.io/apimachinery/pkg/types"
 )
 
+const fuzzDriver = "fuzz.csi.example.com"
+
+// fuzzSnapshotClass gives a class of the driver of the volume for the names of an even length only.
+func fuzzSnapshotClass(_ context.Context, name string) (*snapshotv1.VolumeSnapshotClass, error) {
+	class := &snapshotv1.VolumeSnapshotClass{ObjectMeta: metav1.ObjectMeta{Name: name}, Driver: "other.csi.example.com"}
+	if len(name)%2 == 0 {
+		class.Driver = fuzzDriver
+	}
+	return class, nil
+}
+
 func FuzzMutatingWebhookHTTP(f *testing.F) {
 	// Minimal valid AdmissionReview with a VolumeSnapshot referencing a PVC.
 	f.Add(uint8(0), []byte(`{"apiVersion":"admission.k8s.io/v1","kind":"AdmissionReview","request":{"uid":"u1","namespace":"default","operation":"CREATE","object":{"apiVersion":"snapshot.storage.k8s.io/v1","kind":"VolumeSnapshot","metadata":{"name":"s1","namespace":"default"},"spec":{"source":{"persistentVolumeClaimName":"pvc1"}}}}}`))
 	// Realistic AdmissionReview with matching volumeSnapshotClassName on a managed StorageClass.
 	f.Add(uint8(0), []byte(`{"apiVersion":"admission.k8s.io/v1","kind":"AdmissionReview","request":{"uid":"u2","namespace":"prod","operation":"CREATE","object":{"apiVersion":"snapshot.storage.k8s.io/v1","kind":"VolumeSnapshot","metadata":{"name":"db-snap","namespace":"prod"},"spec":{"volumeSnapshotClassName":"vsc-managed","source":{"persistentVolumeClaimName":"pg-data"}}}}}`))
-	// Adversarial AdmissionReview attempting to override the managed StorageClass's VolumeSnapshotClass.
+	// Adversarial AdmissionReview requesting another VolumeSnapshotClass on a managed StorageClass.
 	f.Add(uint8(0), []byte(`{"apiVersion":"admission.k8s.io/v1","kind":"AdmissionReview","request":{"uid":"u3","namespace":"tenant","operation":"CREATE","object":{"apiVersion":"snapshot.storage.k8s.io/v1","kind":"VolumeSnapshot","metadata":{"name":"bypass","namespace":"tenant"},"spec":{"volumeSnapshotClassName":"attacker-vsc","source":{"persistentVolumeClaimName":"data"}}}}}`))
 	// Boundary case: VolumeSnapshot without persistentVolumeClaimName (nil PVC source).
 	f.Add(uint8(1), []byte(`{"apiVersion":"admission.k8s.io/v1","kind":"AdmissionReview","request":{"uid":"u4","namespace":"default","operation":"CREATE","object":{"apiVersion":"snapshot.storage.k8s.io/v1","kind":"VolumeSnapshot","metadata":{"name":"from-content","namespace":"default"},"spec":{"source":{"volumeSnapshotContentName":"content-1"}}}}}`))
@@ -91,6 +102,7 @@ func FuzzMutatingWebhookHTTP(f *testing.F) {
 				}, nil
 			}
 		},
+		getSnapshotClass: fuzzSnapshotClass,
 	}
 
 	mutator, err := newVolumeSnapshotMutator(lookup)
@@ -130,8 +142,9 @@ func FuzzVolumeSnapshotMutate(f *testing.F) {
 	f.Add("snap-1", "default", "pvc-1", true, "", false, "sc-1", true, "sds", true, "vsc-1", true)
 	// Realistic managed StorageClass + matching requested class.
 	f.Add("db-snap", "prod", "pg-pvc", true, "vsc-replicated", true, "replicated-sc", true, "sds-replicated-volume", true, "vsc-replicated", true)
-	// Adversarial managed StorageClass + mismatched requested class (policy bypass attempt).
-	f.Add("evil-snap", "tenant", "data-pvc", true, "evil-vsc", true, "replicated-sc", true, "sds-replicated-volume", true, "vsc-replicated", true)
+	// Managed StorageClass + another requested class of the same driver, then of another one.
+	f.Add("retain-snap", "tenant", "data-pvc", true, "vsc-retain", true, "replicated-sc", true, "sds-replicated-volume", true, "vsc-replicated", true)
+	f.Add("evil-snap", "tenant", "data-pvc", true, "other-vsc", true, "replicated-sc", true, "sds-replicated-volume", true, "vsc-replicated", true)
 	// Boundary: managed StorageClass missing snapshot class annotation.
 	f.Add("snap-no-ann", "default", "pvc-1", true, "", false, "sc-no-ann", true, "sds", true, "", false)
 	// Unmanaged StorageClass with annotation and nil requested class.
@@ -150,6 +163,7 @@ func FuzzVolumeSnapshotMutate(f *testing.F) {
 		getStorageClass: func(_ context.Context, _ types.NamespacedName) (*storagev1.StorageClass, error) {
 			return currentSC, nil
 		},
+		getSnapshotClass: fuzzSnapshotClass,
 	})
 	if err != nil {
 		f.Fatalf("newVolumeSnapshotMutator failed: %v", err)
@@ -200,6 +214,7 @@ func FuzzVolumeSnapshotMutate(f *testing.F) {
 			ObjectMeta: metav1.ObjectMeta{
 				Name: scName,
 			},
+			Provisioner: fuzzDriver,
 		}
 		if hasManagedBy {
 			currentSC.Labels = map[string]string{
@@ -228,15 +243,18 @@ func FuzzVolumeSnapshotMutate(f *testing.F) {
 		}
 
 		if hasManagedBy {
-			if !hasSCSnapshotClass {
-				if err == nil {
-					t.Fatalf("managed StorageClass without snapshot annotation must return error")
+			if hasRequestedClass {
+				if sameDriver := len(requestedClass)%2 == 0; sameDriver != (err == nil) {
+					t.Fatalf("requested VolumeSnapshotClass %q, same driver: %t, got error: %v", requestedClass, sameDriver, err)
+				}
+				if *snap.Spec.VolumeSnapshotClassName != requestedClass {
+					t.Fatalf("requested VolumeSnapshotClass %q was replaced with %q", requestedClass, *snap.Spec.VolumeSnapshotClassName)
 				}
 				return
 			}
-			if hasRequestedClass && requestedClass != scSnapshotClass {
+			if !hasSCSnapshotClass {
 				if err == nil {
-					t.Fatalf("managed StorageClass must reject mismatched VolumeSnapshotClassName (%q != %q)", requestedClass, scSnapshotClass)
+					t.Fatalf("managed StorageClass without snapshot annotation must return error")
 				}
 				return
 			}

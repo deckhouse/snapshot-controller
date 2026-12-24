@@ -22,3 +22,4 @@ highlights: []
 
 fixes:
   - "PrometheusRule с алертом об устаревании модуля создаётся, только если в кластере есть API `monitoring.coreos.com/v1` PrometheusRule. При выключенном operator-prometheus модуль создавал его без CRD, и выкат модуля падал."
+  - "Для тома, StorageClass которого управляется модулем Deckhouse, в VolumeSnapshot можно указать любой VolumeSnapshotClass того же CSI-драйвера, например с `deletionPolicy: Retain`. Раньше вебхук отвергал все классы, кроме указанного в аннотации `storage.deckhouse.io/volumesnapshotclass` этого StorageClass. Класс другого драйвера по-прежнему отвергается, а в сообщении названы оба драйвера."
